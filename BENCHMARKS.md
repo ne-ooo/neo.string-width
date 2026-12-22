@@ -4,7 +4,56 @@ These results compare `@lpm.dev/neo.string-width` 1.0.0 with the real,
 exact-pinned `string-width` 8.2.2 package. The benchmark checks output equality
 for every comparison case before it records timing data.
 
-## Environment
+## ANSI preprocessing: September 22, 2026
+
+Width preprocessing now uses native searches to skip plain spans in long
+strings. Once a short string contains ANSI, preprocessing validates the input
+without another classification pass over its remaining characters. ANSI
+validation also skips ordinary control-string payloads.
+
+Printable-ASCII checks use native search for long strings. The validator
+retains sequence counts, CSI parameter limits, terminators, and cancellation
+checks. Successful and failed native scans release their RegExp match subject.
+Unicode 16 segmentation, width tables, and options retain their existing behavior.
+
+Baseline: commit `d60130f`, package version `1.0.0`. Candidate: the working tree
+with this optimization. Environment: Apple M5 Pro, 48 GiB physical memory,
+macOS 27.0 (arm64), Node.js 26.5.0, Vitest 4.1.10.
+
+Both versions use the installed, pinned `neo.ansi` 1.1.0 dependency. These
+measurements isolate changes in `neo.string-width`. The test suite also passes
+with the local `neo.ansi` source substituted for that dependency.
+
+The focused Vitest benchmark consumes each result. A follow-up used identical
+source bundles, a 100 ms warmup, and five alternating samples per version.
+Each sample ran for at least 120 ms. The table reports median microseconds
+from that follow-up.
+
+| Width operation | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| Short plain ASCII | 0.012 µs | 0.012 µs | 1.00× |
+| Short SGR text | 0.097 µs | 0.076 µs | 1.27× |
+| Plain mixed Unicode | 0.762 µs | 0.748 µs | 1.02× |
+| 10,000 ASCII characters with two SGR sequences | 48.6 µs | 5.59 µs | 8.7× |
+| 100,000 ASCII characters with two SGR sequences | 479 µs | 54.2 µs | 8.8× |
+| OSC hyperlink with a 100,000-character payload | 497 µs | 184 µs | 2.7× |
+
+The large cases measure sparse ANSI and long control strings. They do not
+predict whole-application performance. Plain ASCII and plain Unicode controls
+remain effectively unchanged in the alternating comparison.
+
+Run the focused benchmark:
+
+```bash
+lpm exec vitest bench --run test/benchmarks/ansi-preprocessing.bench.ts --maxWorkers=1
+```
+
+For a baseline comparison, copy the same benchmark file into a separate
+checkout at `d60130f`. Keep the runtime and dependencies identical.
+[Recorded output](test/benchmarks/results/ansi-preprocessing-2026-09-22.txt)
+includes the Vitest runs and alternating samples.
+
+## Earlier comparison environment
 
 - Date: August 10, 2026
 - Hardware: Apple M5 Pro
@@ -39,9 +88,9 @@ remains slower because this package recognizes a broader ANSI grammar and uses
 the pinned `@lpm.dev/neo.ansi` parser. Do not infer performance for a different
 input distribution from the batch result alone.
 
-## Optimization impact
+## Earlier optimization impact
 
-The table below compares the internal benchmark before and after the current
+The table below compares the internal benchmark before and after an earlier
 performance pass on the same machine. It is not a comparison with another
 package.
 
@@ -64,7 +113,7 @@ Command:
 lpm exec vitest bench --run test/benchmarks/internal.bench.ts
 ```
 
-## What changed
+## Earlier implementation notes
 
 - Grapheme segmentation now streams code points with constant contextual state.
 - Width measurement consumes grapheme ranges without allocating substrings.

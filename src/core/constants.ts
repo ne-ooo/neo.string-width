@@ -101,6 +101,14 @@ const MAX_CSI_PARAMETER_BYTES = 4096
 const MAX_CSI_SEPARATORS = 256
 const MAX_TOTAL_CSI_PARAMETER_BYTES = 65_536
 const MAX_TOTAL_CSI_SEPARATORS = 4096
+const NATIVE_SCAN_THRESHOLD = 128
+// ANSI validation intentionally searches for terminal control bytes.
+/* eslint-disable no-control-regex */
+const ANSI_INTRODUCER_PATTERN = /[\x1b\x90\x98\x9b-\x9f]/g
+const OSC_CONTROL_PATTERN = /[\x07\x18\x1a\x1b\x80-\x9f]/g
+const STRING_CONTROL_PATTERN = /[\x18\x1a\x1b\x80-\x9f]/g
+/* eslint-enable no-control-regex */
+const NON_PRINTABLE_ASCII_PATTERN = /[^\x20-\x7e]/
 
 export function assertSafeAnsiSequenceCount(count: number): void {
   if (count > MAX_ANSI_SEQUENCE_INTRODUCERS) {
@@ -144,6 +152,12 @@ function assertSafeControlString(
   osc: boolean
 ): number {
   for (let index = start; index < text.length; index++) {
+    if (text.length >= NATIVE_SCAN_THRESHOLD) {
+      const pattern = osc ? OSC_CONTROL_PATTERN : STRING_CONTROL_PATTERN
+      pattern.lastIndex = index
+      if (!pattern.test(text)) return text.length - 1
+      index = pattern.lastIndex - 1
+    }
     const code = text.charCodeAt(index)
     if (osc && code === 0x07) return index
     if (code === 0x9c) return index
@@ -166,11 +180,30 @@ function assertSafeControlString(
 
 /** Reject ANSI shapes that make parsers allocate far beyond the input size. */
 export function assertSafeAnsiInput(text: string): void {
+  // Always release native RegExp match state, including when a limit throws.
+  if (text.length >= NATIVE_SCAN_THRESHOLD) {
+    try {
+      validateAnsiInput(text, true)
+    } finally {
+      ANSI_INTRODUCER_PATTERN.lastIndex = 0
+      ANSI_INTRODUCER_PATTERN.test('\x1b')
+    }
+    return
+  }
+  validateAnsiInput(text, false)
+}
+
+function validateAnsiInput(text: string, nativeSearch: boolean): void {
   let introducerCount = 0
   let totalParameterBytes = 0
   let totalSeparators = 0
 
   for (let index = 0; index < text.length; index++) {
+    if (nativeSearch) {
+      ANSI_INTRODUCER_PATTERN.lastIndex = index
+      if (!ANSI_INTRODUCER_PATTERN.test(text)) break
+      index = ANSI_INTRODUCER_PATTERN.lastIndex - 1
+    }
     const code = text.charCodeAt(index)
     const csiStart =
       code === 0x9b
@@ -301,6 +334,12 @@ export function isAsciiOnly(text: string): boolean {
 
 /** True only for printable ASCII; C0 controls and DEL have no fixed width. */
 export function isPrintableAsciiOnly(text: string): boolean {
+  if (text.length >= NATIVE_SCAN_THRESHOLD) {
+    if (!NON_PRINTABLE_ASCII_PATTERN.test(text)) return true
+    // A successful match must not retain a potentially large caller string.
+    NON_PRINTABLE_ASCII_PATTERN.test('\n')
+    return false
+  }
   for (let index = 0; index < text.length; index++) {
     const code = text.charCodeAt(index)
     if (code < 0x20 || code > 0x7e) return false

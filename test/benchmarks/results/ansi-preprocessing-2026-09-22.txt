@@ -1,0 +1,220 @@
+neo.string-width performance, September 22, 2026
+Baseline: d60130fcb2380265e43231437bf5579f4226dc68 (1.0.0)
+Candidate: working tree optimization
+Apple M5 Pro, macOS 27.0 arm64, 48 GiB physical memory, Node.js 26.5.0
+Vitest latency columns use milliseconds. Alternating samples use microseconds.
+
+BASELINE VITEST
+› Executing vitest
+Benchmarking is an experimental feature.
+Breaking changes might not follow SemVer, please pin Vitest's version when using it.
+
+ RUN  v4.1.10 /Users/tolga/Documents/Projects/neo/neo.string-width
+
+stdout | test/benchmarks/ansi-preprocessing.bench.ts:6:9
+Runtime: Node.js 26.5.0, darwin/arm64
+
+
+ ✓ test/benchmarks/ansi-preprocessing.bench.ts > Width ANSI preprocessing 5570ms
+     name                                      hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · short plain                    24,307,301.79  0.0000  0.4533  0.0000  0.0000  0.0001  0.0001  0.0002  ±0.36%  7292191
+   · short SGR                       6,676,224.11  0.0001  0.2107  0.0001  0.0002  0.0003  0.0003  0.0003  ±0.29%  2002868
+   · mixed Unicode                     411,414.72  0.0020  0.2688  0.0024  0.0024  0.0044  0.0052  0.0170  ±0.49%   123425
+   · plain Unicode                     596,947.06  0.0013  0.2313  0.0017  0.0016  0.0029  0.0079  0.0226  ±0.55%   179085
+   · sparse SGR, 10k chars              18,438.12  0.0452  0.1946  0.0542  0.0557  0.0820  0.0918  0.1289  ±0.38%     5532
+   · sparse SGR, 100k chars              1,883.25  0.4502  0.7047  0.5310  0.5560  0.6510  0.6939  0.7047  ±0.60%      565
+   · OSC hyperlink, 100k payload         1,619.04  0.5194  0.8613  0.6177  0.6359  0.7985  0.8358  0.8613  ±0.63%      486
+   · C1 OSC, 100k payload                1,729.70  0.4990  1.0410  0.5781  0.5892  0.7845  0.8649  1.0410  ±0.89%      520
+   · counted sparse SGR, 10k chars      15,690.50  0.0529  0.2642  0.0637  0.0645  0.0938  0.1189  0.2123  ±0.43%     4708
+
+ BENCH  Summary
+
+  short plain - test/benchmarks/ansi-preprocessing.bench.ts > Width ANSI preprocessing
+    3.64x faster than short SGR
+    40.72x faster than plain Unicode
+    59.08x faster than mixed Unicode
+    1318.32x faster than sparse SGR, 10k chars
+    1549.17x faster than counted sparse SGR, 10k chars
+    12907.13x faster than sparse SGR, 100k chars
+    14052.91x faster than C1 OSC, 100k payload
+    15013.43x faster than OSC hyperlink, 100k payload
+
+✓ Done · exited 0 in 6.01s
+
+CANDIDATE VITEST
+› Executing vitest
+Benchmarking is an experimental feature.
+Breaking changes might not follow SemVer, please pin Vitest's version when using it.
+
+ RUN  v4.1.10 /Users/tolga/Documents/Projects/neo/neo.string-width
+
+stdout | test/benchmarks/ansi-preprocessing.bench.ts:6:9
+Runtime: Node.js 26.5.0, darwin/arm64
+
+
+ ✓ test/benchmarks/ansi-preprocessing.bench.ts > Width ANSI preprocessing 5599ms
+     name                                      hz     min     max    mean     p75     p99    p995    p999     rme  samples
+   · short plain                    31,339,318.96  0.0000  0.0530  0.0000  0.0000  0.0000  0.0000  0.0001  ±0.14%  9401796
+   · short SGR                       9,642,291.34  0.0000  3.4268  0.0001  0.0001  0.0002  0.0002  0.0003  ±2.24%  2892688
+   · mixed Unicode                     505,787.02  0.0018  0.1389  0.0020  0.0020  0.0024  0.0025  0.0030  ±0.30%   151737
+   · plain Unicode                     746,180.97  0.0012  0.1606  0.0013  0.0013  0.0017  0.0018  0.0020  ±0.29%   223855
+   · sparse SGR, 10k chars             176,987.21  0.0055  0.0528  0.0057  0.0057  0.0067  0.0070  0.0172  ±0.10%    53097
+   · sparse SGR, 100k chars             18,412.89  0.0536  0.1040  0.0543  0.0540  0.0661  0.0700  0.0904  ±0.11%     5524
+   · OSC hyperlink, 100k payload         5,895.70  0.1419  0.2104  0.1696  0.1706  0.1902  0.1952  0.2091  ±0.18%     1769
+   · C1 OSC, 100k payload                6,094.20  0.1472  0.4888  0.1641  0.1690  0.4660  0.4717  0.4815  ±0.97%     1829
+   · counted sparse SGR, 10k chars     177,048.87  0.0055  0.1797  0.0056  0.0057  0.0066  0.0070  0.0108  ±0.17%    53115
+
+ BENCH  Summary
+
+  short plain - test/benchmarks/ansi-preprocessing.bench.ts > Width ANSI preprocessing
+    3.25x faster than short SGR
+    42.00x faster than plain Unicode
+    61.96x faster than mixed Unicode
+    177.01x faster than counted sparse SGR, 10k chars
+    177.07x faster than sparse SGR, 10k chars
+    1702.03x faster than sparse SGR, 100k chars
+    5142.48x faster than C1 OSC, 100k payload
+    5315.62x faster than OSC hyperlink, 100k payload
+
+✓ Done · exited 0 in 5.92s
+
+ALTERNATING BUNDLE FOLLOW-UP
+{
+  "node": "v26.5.0",
+  "platform": "darwin/arm64",
+  "method": "Identical esbuild bundles; 100ms warmup; five alternating samples per version of at least 120ms; median microseconds; consumed output.",
+  "results": [
+    {
+      "name": "width: short plain",
+      "baseline_us": 0.012135773750530899,
+      "candidate_us": 0.012101211931749376,
+      "speedup": 1.0028560625974035,
+      "samples_us": [
+        [
+          0.013506026111423734,
+          0.011979416204128845,
+          0.012135773750530899,
+          0.012342056690904978,
+          0.011910684161943762
+        ],
+        [
+          0.011545697599461151,
+          0.012906619235071418,
+          0.012787772698209703,
+          0.012101211931749376,
+          0.011953329083284439
+        ]
+      ]
+    },
+    {
+      "name": "width: short SGR",
+      "baseline_us": 0.09684097320852196,
+      "candidate_us": 0.07621726516354407,
+      "speedup": 1.2705910268588663,
+      "samples_us": [
+        [
+          0.09375579453124985,
+          0.0967584116745945,
+          0.09781026734045146,
+          0.09684097320852196,
+          0.09753501544213299
+        ],
+        [
+          0.07737864530272787,
+          0.07430891014923528,
+          0.07621726516354407,
+          0.0750993234870768,
+          0.07837238179205798
+        ]
+      ]
+    },
+    {
+      "name": "width: plain Unicode",
+      "baseline_us": 0.7615035469543127,
+      "candidate_us": 0.7483013778054943,
+      "speedup": 1.0176428502477648,
+      "samples_us": [
+        [
+          0.7518479962429567,
+          0.7643130681094807,
+          0.7611527710843384,
+          0.7615035469543127,
+          0.7663976692209539
+        ],
+        [
+          0.7471204107031789,
+          0.7483013778054943,
+          0.7519961403508852,
+          0.7525318746081545,
+          0.7464015858208971
+        ]
+      ]
+    },
+    {
+      "name": "width: sparse SGR 10k",
+      "baseline_us": 48.60653359999996,
+      "candidate_us": 5.587583348837185,
+      "speedup": 8.69902613803789,
+      "samples_us": [
+        [
+          51.065364583332666,
+          48.60653359999996,
+          48.821199999999955,
+          48.02314999999944,
+          48.04435000000012
+        ],
+        [
+          5.6044573488371645,
+          5.592147302325578,
+          5.579324861111116,
+          5.587160837209308,
+          5.587583348837185
+        ]
+      ]
+    },
+    {
+      "name": "width: sparse SGR 100k",
+      "baseline_us": 478.90764000000377,
+      "candidate_us": 54.151630434782575,
+      "speedup": 8.843826790714555,
+      "samples_us": [
+        [
+          486.2923633333291,
+          468.9941666666649,
+          478.90764000000377,
+          482.4955566666661,
+          476.96194666666383
+        ],
+        [
+          54.13581521739141,
+          54.11963739130442,
+          58.49003952380978,
+          54.299891304347945,
+          54.151630434782575
+        ]
+      ]
+    },
+    {
+      "name": "width: OSC hyperlink 100k",
+      "baseline_us": 496.7725000000004,
+      "candidate_us": 184.25095142857182,
+      "speedup": 2.6961733231135208,
+      "samples_us": [
+        [
+          510.38555666666673,
+          492.0499999999992,
+          496.7725000000004,
+          487.1301366666618,
+          501.8638899999981
+        ],
+        [
+          182.02791571428472,
+          182.5210114285723,
+          189.6399414285718,
+          187.88660714285598,
+          184.25095142857182
+        ]
+      ]
+    }
+  ]
+}

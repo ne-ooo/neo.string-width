@@ -1,6 +1,6 @@
 /** Calculate terminal-column width using pinned Unicode 16 data. */
 
-import { parse, strip } from '@lpm.dev/neo.ansi'
+import { hasAnsi, parse, strip } from '@lpm.dev/neo.ansi'
 import type { StringWidthOptions } from '../types.js'
 import {
   VARIATION_SELECTOR_EMOJI,
@@ -52,11 +52,16 @@ export function resolveStringWidthOptions(
 
 const SCAN_PRINTABLE_ASCII = 1
 const SCAN_HAS_ANSI = 2
-const PRINTABLE_ASCII_PATTERN = /^[\x20-\x7e]*$/
 const NATIVE_ASCII_SCAN_THRESHOLD = 128
 
-/** Detect both fast-path ASCII and ANSI preprocessing in one input scan. */
+/** Classify text and validate ANSI before parsing its sequences. */
 function scanText(text: string): number {
+  if (text.length >= NATIVE_ASCII_SCAN_THRESHOLD) {
+    if (isPrintableAsciiOnly(text)) return SCAN_PRINTABLE_ASCII
+    if (!hasAnsi(text)) return 0
+    assertSafeAnsiInput(text)
+    return SCAN_HAS_ANSI
+  }
   let result = SCAN_PRINTABLE_ASCII
 
   for (let index = 0; index < text.length; index++) {
@@ -69,11 +74,12 @@ function scanText(text: string): number {
       code === 0x90 ||
       code === 0x98 ||
       (code >= 0x9b && code <= 0x9f)
-    if ((result & SCAN_HAS_ANSI) === 0 && isAnsiIntroducer) {
+    if (isAnsiIntroducer) {
       // Validate as soon as ANSI is discovered so an over-budget prefix does
       // not force a complete scan of an arbitrarily large plain-text tail.
       assertSafeAnsiInput(text)
-      result |= SCAN_HAS_ANSI
+      // ANSI rules out printable-only input. Validation checks the remainder.
+      return SCAN_HAS_ANSI
     }
   }
 
@@ -90,15 +96,9 @@ export function stringWidth(
   }
 
   const resolved = resolveStringWidthOptions(options)
-  if (
-    text.length >= NATIVE_ASCII_SCAN_THRESHOLD &&
-    PRINTABLE_ASCII_PATTERN.test(text)
-  ) {
-    return text.length
-  }
   const scan = scanText(text)
 
-  // The common path requires one scan and no allocation.
+  // Printable ASCII has one column per UTF-16 code unit.
   if ((scan & SCAN_PRINTABLE_ASCII) !== 0) return text.length
 
   let processedText = text
