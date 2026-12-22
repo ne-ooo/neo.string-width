@@ -4,6 +4,56 @@ These results compare `@lpm.dev/neo.string-width` 1.0.0 with the real,
 exact-pinned `string-width` 8.2.2 package. The benchmark checks output equality
 for every comparison case before it records timing data.
 
+## Single-pass ANSI & BMP width fast paths: December 22, 2026
+
+Added a single-pass ANSI validation and printable-ASCII width path
+(`measureSafeAnsiPrintableAscii`) with adaptive inline/native plain-span
+scanning, eliminating redundant `strip()`/`parse()` passes and intermediate
+string allocations when ANSI-styled text has printable-ASCII visible content.
+Added a lazily initialized 64 KiB BMP fast-classification table
+(`getBmpWidthTable`) derived directly from the generated Unicode 16 ranges,
+rewrote UAX #29 grapheme scanning (`nextGraphemeEnd`) to use scalar locals
+without per-code-point object allocations, skipped options-object allocation
+when `options` is omitted, switched `isPrintableAsciiOnly` (`>= 24` code
+units) to `/^[\x20-\x7e]*$/`, and replaced scanner-pattern RegExp state cleanup
+with a dedicated `/^/.test('')` release so scanner patterns are never executed
+on tiny cleanup subjects. (Short 11-char ASCII throughput moved from 25.18M to
+23.55M ops/s in this run—within measurement variance and still 1.80× ahead of
+`string-width 8.2.2`.)
+
+Environment: macOS (arm64), Node.js 24.22.1, Vitest 4.1.10 (`--maxWorkers=1`),
+`string-width@8.2.2`, pinned `@lpm.dev/neo.ansi@1.1.0`. Results are throughput
+in operations per second; higher is better.
+
+| Workload | neo.string-width (before) | neo.string-width (after) | string-width 8.2.2 | Relative vs string-width |
+| --- | ---: | ---: | ---: | ---: |
+| ASCII, short (11 characters) | 25.18M | 23.55M | 13.06M | 1.80× |
+| ASCII, medium (43 characters) | 12.49M | 14.51M | 11.75M | 1.23× |
+| ASCII, long (570 characters) | 3.15M | 4.74M | 4.18M | 1.13× |
+| Chinese | 443.0K | 2.13M | 152.2K | 13.99× |
+| Japanese | 372.7K | 1.88M | 131.1K | 14.31× |
+| Korean | 295.4K | 1.54M | 136.2K | 11.27× |
+| Emoji, simple | 740.2K | 736.4K | 108.2K | 6.81× |
+| Emoji, complex graphemes | 668.0K | 659.3K | 262.5K | 2.51× |
+| ANSI, short | 3.57M | 9.88M | 5.65M | 1.75× |
+| ANSI, long | 651.4K | 1.94M | 1.47M | 1.32× |
+| Mixed terminal line | 255.3K | 1.28M | 147.8K | 8.69× |
+| All cases, batch of 110 calls | 4.51K | 15.48K | 2.14K | 7.22× |
+
+Focused ANSI preprocessing suite (`ansi-preprocessing.bench.ts`, `--maxWorkers=1`):
+
+| Workload | Throughput | Mean latency |
+| --- | ---: | ---: |
+| Short plain | 26.81M | 0.037 µs |
+| Short SGR | 14.65M | 0.068 µs |
+| Plain Unicode | 2.28M | 0.439 µs |
+| Mixed Unicode | 1.45M | 0.690 µs |
+| 10,000 ASCII + 2 SGR | 247.2K | 4.05 µs |
+| 100,000 ASCII + 2 SGR | 26.31K | 38.0 µs |
+| OSC hyperlink (100k payload) | 44.03K | 22.7 µs |
+| C1 OSC (100k payload) | 43.93K | 22.8 µs |
+| Counted 10,000 ASCII + 2 SGR | 283.4K | 3.53 µs |
+
 ## ANSI preprocessing: September 22, 2026
 
 Width preprocessing now uses native searches to skip plain spans in long

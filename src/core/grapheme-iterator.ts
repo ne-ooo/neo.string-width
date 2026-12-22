@@ -5,6 +5,7 @@
  * package, so behavior does not vary with the host's ICU version.
  */
 
+import { BMP_COMPLEX, getBmpWidthTable } from './bmp-width-table.js'
 import {
   getGraphemeBreakProperty,
   getIndicConjunctBreak,
@@ -22,146 +23,151 @@ export interface GraphemeSegment extends GraphemeRange {
   readonly segment: string
 }
 
-interface CodePointInfo {
-  readonly start: number
-  readonly end: number
-  readonly graphemeBreak: GraphemeBreakProperty
-  readonly indicConjunctBreak: IndicConjunctBreak
-  readonly extendedPictographic: boolean
-  readonly zwjAfterExtendedPictographic: boolean
-}
-
-interface SegmentationState {
-  /** Consecutive regional indicators ending at the previous code point. */
-  regionalIndicatorCount: number
-  /** GB9c state: 0 none, 1 consonant, 2 consonant followed by a linker. */
-  indicConjunctState: 0 | 1 | 2
-  /** Whether the last non-Extend code point was Extended_Pictographic. */
-  extendedPictographicBeforeExtends: boolean
-}
-
-function getCodePointInfo(
-  text: string,
-  start: number,
-  state: SegmentationState
-): CodePointInfo {
-  const codePoint = text.codePointAt(start)!
-  const graphemeBreak = getGraphemeBreakProperty(codePoint)
-  return {
-    start,
-    end: start + (codePoint > 0xffff ? 2 : 1),
-    graphemeBreak,
-    indicConjunctBreak: getIndicConjunctBreak(codePoint),
-    extendedPictographic: isExtendedPictographic(codePoint),
-    zwjAfterExtendedPictographic:
-      graphemeBreak === 'ZWJ' && state.extendedPictographicBeforeExtends,
-  }
-}
-
 function isBreakControl(property: GraphemeBreakProperty): boolean {
   return property === 'CR' || property === 'LF' || property === 'Control'
 }
 
-function matchesIndicConjunctRule(
-  current: CodePointInfo,
-  state: SegmentationState
-): boolean {
-  return (
-    current.indicConjunctBreak === 'Consonant' &&
-    state.indicConjunctState === 2
-  )
+function simpleUnitBreakProperty(codeUnit: number): GraphemeBreakProperty {
+  if (codeUnit >= 0xac00 && codeUnit <= 0xd7a3) {
+    return (codeUnit - 0xac00) % 28 === 0 ? 'LV' : 'LVT'
+  }
+  return 'Other'
 }
 
-function matchesExtendedPictographicRule(
-  previous: CodePointInfo,
-  current: CodePointInfo
-): boolean {
-  return (
-    current.extendedPictographic &&
-    previous.graphemeBreak === 'ZWJ' &&
-    previous.zwjAfterExtendedPictographic
-  )
-}
+/**
+ * Return the exclusive UTF-16 end offset of the extended grapheme cluster
+ * starting at `start` (0 <= start < text.length). Uses scalar state only
+ * (zero per-code-point object allocations).
+ */
+export function nextGraphemeEnd(
+  text: string,
+  start: number,
+  bmpTable: Uint8Array = getBmpWidthTable()
+): number {
+  const len = text.length
+  const firstUnit = text.charCodeAt(start)
 
-function hasOddRegionalIndicatorRun(
-  previous: CodePointInfo,
-  current: CodePointInfo,
-  state: SegmentationState
-): boolean {
-  return (
-    current.graphemeBreak === 'Regional_Indicator' &&
-    previous.graphemeBreak === 'Regional_Indicator' &&
-    state.regionalIndicatorCount % 2 === 1
-  )
-}
-
-function shouldBreak(
-  previousPoint: CodePointInfo,
-  currentPoint: CodePointInfo,
-  state: SegmentationState
-): boolean {
-  const previous = previousPoint.graphemeBreak
-  const current = currentPoint.graphemeBreak
-
-  // GB3
-  if (previous === 'CR' && current === 'LF') return false
-
-  // GB4 and GB5
-  if (isBreakControl(previous) || isBreakControl(current)) return true
-
-  // GB6, GB7, and GB8 (Hangul syllable sequences)
-  if (
-    previous === 'L' &&
-    (current === 'L' ||
-      current === 'V' ||
-      current === 'LV' ||
-      current === 'LVT')
-  ) {
-    return false
-  }
-  if (
-    (previous === 'LV' || previous === 'V') &&
-    (current === 'V' || current === 'T')
-  ) {
-    return false
-  }
-  if ((previous === 'LVT' || previous === 'T') && current === 'T') return false
-
-  // GB9, GB9a, and GB9b
-  if (current === 'Extend' || current === 'ZWJ') return false
-  if (current === 'SpacingMark') return false
-  if (previous === 'Prepend') return false
-
-  // GB9c (Indic conjuncts)
-  if (matchesIndicConjunctRule(currentPoint, state)) return false
-
-  // GB11 (extended pictographic ZWJ sequences)
-  if (matchesExtendedPictographicRule(previousPoint, currentPoint)) return false
-
-  // GB12 and GB13 (regional-indicator pairs)
-  if (hasOddRegionalIndicatorRun(previousPoint, currentPoint, state)) return false
-
-  // GB999
-  return true
-}
-
-function advanceState(point: CodePointInfo, state: SegmentationState): void {
-  state.regionalIndicatorCount =
-    point.graphemeBreak === 'Regional_Indicator'
-      ? state.regionalIndicatorCount + 1
-      : 0
-
-  if (point.indicConjunctBreak === 'Consonant') {
-    state.indicConjunctState = 1
-  } else if (point.indicConjunctBreak === 'Linker') {
-    state.indicConjunctState = state.indicConjunctState === 0 ? 0 : 2
-  } else if (point.indicConjunctBreak !== 'Extend') {
-    state.indicConjunctState = 0
+  // Fast path: two adjacent simple BMP code units always have a break between them.
+  if (bmpTable[firstUnit] !== BMP_COMPLEX) {
+    const nextOffset = start + 1
+    if (nextOffset >= len || bmpTable[text.charCodeAt(nextOffset)] !== BMP_COMPLEX) {
+      return nextOffset
+    }
   }
 
-  if (point.graphemeBreak !== 'Extend') {
-    state.extendedPictographicBeforeExtends = point.extendedPictographic
+  let prevBreak: GraphemeBreakProperty
+  let prevIndic: IndicConjunctBreak
+  let prevExtPic: boolean
+  let cursor: number
+
+  if (bmpTable[firstUnit] !== BMP_COMPLEX) {
+    prevBreak = simpleUnitBreakProperty(firstUnit)
+    prevIndic = 'None'
+    prevExtPic = false
+    cursor = start + 1
+  } else {
+    const cp = text.codePointAt(start)!
+    prevBreak = getGraphemeBreakProperty(cp)
+    prevIndic = getIndicConjunctBreak(cp)
+    prevExtPic = isExtendedPictographic(cp)
+    cursor = start + (cp > 0xffff ? 2 : 1)
   }
+
+  let regionalIndicatorCount = prevBreak === 'Regional_Indicator' ? 1 : 0
+  let indicConjunctState: 0 | 1 | 2 = prevIndic === 'Consonant' ? 1 : 0
+  let extendedPictographicBeforeExtends =
+    prevBreak !== 'Extend' ? prevExtPic : false
+  let prevZwjAfterExtPic = false
+
+  while (cursor < len) {
+    const unit = text.charCodeAt(cursor)
+    let curBreak: GraphemeBreakProperty
+    let curIndic: IndicConjunctBreak
+    let curExtPic: boolean
+    let curEnd: number
+
+    if (bmpTable[unit] !== BMP_COMPLEX) {
+      curBreak = simpleUnitBreakProperty(unit)
+      curIndic = 'None'
+      curExtPic = false
+      curEnd = cursor + 1
+    } else {
+      const cp = text.codePointAt(cursor)!
+      curBreak = getGraphemeBreakProperty(cp)
+      curIndic = getIndicConjunctBreak(cp)
+      curExtPic = isExtendedPictographic(cp)
+      curEnd = cursor + (cp > 0xffff ? 2 : 1)
+    }
+
+    // Evaluate UAX #29 rules GB3..GB999.
+    let shouldBreak = true
+    if (prevBreak === 'CR' && curBreak === 'LF') {
+      // GB3
+      shouldBreak = false
+    } else if (isBreakControl(prevBreak) || isBreakControl(curBreak)) {
+      // GB4 and GB5
+      shouldBreak = true
+    } else if (
+      // GB6, GB7, and GB8 (Hangul syllable sequences)
+      (prevBreak === 'L' &&
+        (curBreak === 'L' ||
+          curBreak === 'V' ||
+          curBreak === 'LV' ||
+          curBreak === 'LVT')) ||
+      ((prevBreak === 'LV' || prevBreak === 'V') &&
+        (curBreak === 'V' || curBreak === 'T')) ||
+      ((prevBreak === 'LVT' || prevBreak === 'T') && curBreak === 'T')
+    ) {
+      shouldBreak = false
+    } else if (
+      // GB9, GB9a, and GB9b
+      curBreak === 'Extend' ||
+      curBreak === 'ZWJ' ||
+      curBreak === 'SpacingMark' ||
+      prevBreak === 'Prepend'
+    ) {
+      shouldBreak = false
+    } else if (curIndic === 'Consonant' && indicConjunctState === 2) {
+      // GB9c (Indic conjuncts)
+      shouldBreak = false
+    } else if (curExtPic && prevBreak === 'ZWJ' && prevZwjAfterExtPic) {
+      // GB11 (extended pictographic ZWJ sequences)
+      shouldBreak = false
+    } else if (
+      // GB12 and GB13 (regional-indicator pairs)
+      curBreak === 'Regional_Indicator' &&
+      prevBreak === 'Regional_Indicator' &&
+      regionalIndicatorCount % 2 === 1
+    ) {
+      shouldBreak = false
+    }
+
+    if (shouldBreak) return cursor
+
+    const curZwjAfterExtPic =
+      curBreak === 'ZWJ' && extendedPictographicBeforeExtends
+
+    regionalIndicatorCount =
+      curBreak === 'Regional_Indicator' ? regionalIndicatorCount + 1 : 0
+
+    if (curIndic === 'Consonant') {
+      indicConjunctState = 1
+    } else if (curIndic === 'Linker') {
+      indicConjunctState = indicConjunctState === 0 ? 0 : 2
+    } else if (curIndic !== 'Extend') {
+      indicConjunctState = 0
+    }
+
+    if (curBreak !== 'Extend') {
+      extendedPictographicBeforeExtends = curExtPic
+    }
+
+    prevBreak = curBreak
+    prevZwjAfterExtPic = curZwjAfterExtPic
+    cursor = curEnd
+  }
+
+  return len
 }
 
 export class GraphemeIterator implements Iterable<string> {
@@ -172,34 +178,16 @@ export class GraphemeIterator implements Iterable<string> {
   }
 
   *ranges(): IterableIterator<GraphemeRange> {
-    if (this.#text.length === 0) return
+    const text = this.#text
+    const len = text.length
+    if (len === 0) return
 
-    const state: SegmentationState = {
-      regionalIndicatorCount: 0,
-      indicConjunctState: 0,
-      extendedPictographicBeforeExtends: false,
-    }
-    let segmentStart = 0
-    let previous = getCodePointInfo(this.#text, 0, state)
-    advanceState(previous, state)
-
-    while (previous.end < this.#text.length) {
-      const current = getCodePointInfo(this.#text, previous.end, state)
-      if (shouldBreak(previous, current, state)) {
-        yield {
-          index: segmentStart,
-          end: current.start,
-        }
-        segmentStart = current.start
-      }
-
-      advanceState(current, state)
-      previous = current
-    }
-
-    yield {
-      index: segmentStart,
-      end: this.#text.length,
+    const bmpTable = getBmpWidthTable()
+    let index = 0
+    while (index < len) {
+      const end = nextGraphemeEnd(text, index, bmpTable)
+      yield { index, end }
+      index = end
     }
   }
 

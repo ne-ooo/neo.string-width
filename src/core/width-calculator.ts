@@ -3,13 +3,25 @@
 import { hasAnsi, parse, strip } from '@lpm.dev/neo.ansi'
 import type { StringWidthOptions } from '../types.js'
 import {
+  BMP_AMBIGUOUS,
+  BMP_COMPLEX,
+  BMP_NARROW,
+  getBmpWidthTable,
+} from './bmp-width-table.js'
+import {
+  NATIVE_SCAN_THRESHOLD,
+  PRINTABLE_ASCII_NATIVE_THRESHOLD,
   VARIATION_SELECTOR_EMOJI,
   VARIATION_SELECTOR_TEXT,
   assertSafeAnsiInput,
+  findFirstNonPrintableAscii,
+  isAnsiIntroducerCode,
   isPrintableAsciiOnly,
   isZeroWidth,
+  measureSafeAnsiPrintableAscii,
+  releaseRegexSubject,
 } from './constants.js'
-import { GraphemeIterator } from './grapheme-iterator.js'
+import { nextGraphemeEnd } from './grapheme-iterator.js'
 import {
   getEastAsianWidth,
   isEmoji,
@@ -21,69 +33,68 @@ import {
   isSpacingMark,
 } from './unicode-data.js'
 
-export type ResolvedStringWidthOptions = Required<StringWidthOptions>
+export type ResolvedStringWidthOptions = Readonly<Required<StringWidthOptions>>
 
-export const DEFAULT_STRING_WIDTH_OPTIONS: ResolvedStringWidthOptions = {
-  ambiguousIsNarrow: true,
-  countAnsiEscapeCodes: false,
-  emojiWidth: 2,
-  normalize: false,
-}
+export const DEFAULT_STRING_WIDTH_OPTIONS: ResolvedStringWidthOptions =
+  Object.freeze({
+    ambiguousIsNarrow: true,
+    countAnsiEscapeCodes: false,
+    emojiWidth: 2,
+    normalize: false,
+  })
 
 export function resolveStringWidthOptions(
   options?: StringWidthOptions
 ): ResolvedStringWidthOptions {
+  if (options == null) return DEFAULT_STRING_WIDTH_OPTIONS
   const emojiWidth =
-    options?.emojiWidth ?? DEFAULT_STRING_WIDTH_OPTIONS.emojiWidth
+    options.emojiWidth ?? DEFAULT_STRING_WIDTH_OPTIONS.emojiWidth
   if (emojiWidth !== 1 && emojiWidth !== 2 && emojiWidth !== 'auto') {
     throw new TypeError("emojiWidth must be 1, 2, or 'auto'")
   }
   return {
     ambiguousIsNarrow:
-      options?.ambiguousIsNarrow ??
+      options.ambiguousIsNarrow ??
       DEFAULT_STRING_WIDTH_OPTIONS.ambiguousIsNarrow,
     countAnsiEscapeCodes:
-      options?.countAnsiEscapeCodes ??
+      options.countAnsiEscapeCodes ??
       DEFAULT_STRING_WIDTH_OPTIONS.countAnsiEscapeCodes,
     emojiWidth,
-    normalize: options?.normalize ?? DEFAULT_STRING_WIDTH_OPTIONS.normalize,
+    normalize: options.normalize ?? DEFAULT_STRING_WIDTH_OPTIONS.normalize,
   }
 }
 
-const SCAN_PRINTABLE_ASCII = 1
-const SCAN_HAS_ANSI = 2
-const NATIVE_ASCII_SCAN_THRESHOLD = 128
+function measureUnicodeWidth(
+  text: string,
+  options: ResolvedStringWidthOptions
+): number {
+  const len = text.length
+  const bmpTable = getBmpWidthTable()
+  const ambiguousWidth = options.ambiguousIsNarrow ? 1 : 2
+  let width = 0
+  let index = 0
 
-/** Classify text and validate ANSI before parsing its sequences. */
-function scanText(text: string): number {
-  if (text.length >= NATIVE_ASCII_SCAN_THRESHOLD) {
-    if (isPrintableAsciiOnly(text)) return SCAN_PRINTABLE_ASCII
-    if (!hasAnsi(text)) return 0
-    assertSafeAnsiInput(text)
-    return SCAN_HAS_ANSI
-  }
-  let result = SCAN_PRINTABLE_ASCII
-
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index)
-    if (code >= 0x20 && code <= 0x7e) continue
-
-    result &= ~SCAN_PRINTABLE_ASCII
-    const isAnsiIntroducer =
-      code === 0x1b ||
-      code === 0x90 ||
-      code === 0x98 ||
-      (code >= 0x9b && code <= 0x9f)
-    if (isAnsiIntroducer) {
-      // Validate as soon as ANSI is discovered so an over-budget prefix does
-      // not force a complete scan of an arbitrarily large plain-text tail.
-      assertSafeAnsiInput(text)
-      // ANSI rules out printable-only input. Validation checks the remainder.
-      return SCAN_HAS_ANSI
+  while (index < len) {
+    const unit = text.charCodeAt(index)
+    const cls = bmpTable[unit]!
+    if (cls !== BMP_COMPLEX) {
+      const nextIndex = index + 1
+      if (
+        nextIndex === len ||
+        bmpTable[text.charCodeAt(nextIndex)]! !== BMP_COMPLEX
+      ) {
+        width += cls === BMP_NARROW ? 1 : cls === BMP_AMBIGUOUS ? ambiguousWidth : 2
+        index = nextIndex
+        continue
+      }
     }
+
+    const end = nextGraphemeEnd(text, index, bmpTable)
+    width += measureGrapheme(text, index, end, options)
+    index = end
   }
 
-  return result
+  return width
 }
 
 export function stringWidth(
@@ -96,34 +107,116 @@ export function stringWidth(
   }
 
   const resolved = resolveStringWidthOptions(options)
-  const scan = scanText(text)
 
-  // Printable ASCII has one column per UTF-16 code unit.
-  if ((scan & SCAN_PRINTABLE_ASCII) !== 0) return text.length
+  const len = text.length
+  let containsAnsi = false
+
+  if (len >= PRINTABLE_ASCII_NATIVE_THRESHOLD) {
+    if (isAnsiIntroducerCode(text.charCodeAt(0))) {
+      const fastAnsiWidth = measureSafeAnsiPrintableAscii(
+        text,
+        0,
+        resolved.countAnsiEscapeCodes
+      )
+      if (fastAnsiWidth >= 0) return fastAnsiWidth
+      assertSafeAnsiInput(text)
+      containsAnsi = true
+    } else if (isPrintableAsciiOnly(text)) {
+      return len
+    } else if (len >= NATIVE_SCAN_THRESHOLD) {
+      const firstNonPrintable = findFirstNonPrintableAscii(text)
+      if (
+        firstNonPrintable >= 0 &&
+        isAnsiIntroducerCode(text.charCodeAt(firstNonPrintable))
+      ) {
+        const fastAnsiWidth = measureSafeAnsiPrintableAscii(
+          text,
+          firstNonPrintable,
+          resolved.countAnsiEscapeCodes
+        )
+        if (fastAnsiWidth >= 0) return fastAnsiWidth
+        assertSafeAnsiInput(text)
+        containsAnsi = true
+      } else if (hasAnsi(text)) {
+        assertSafeAnsiInput(text)
+        containsAnsi = true
+      }
+    } else {
+      for (let index = 0; index < len; index++) {
+        const code = text.charCodeAt(index)
+        if (code >= 0x20 && code <= 0x7e) continue
+        if (isAnsiIntroducerCode(code)) {
+          const fastAnsiWidth = measureSafeAnsiPrintableAscii(
+            text,
+            index,
+            resolved.countAnsiEscapeCodes
+          )
+          if (fastAnsiWidth >= 0) return fastAnsiWidth
+          assertSafeAnsiInput(text)
+          containsAnsi = true
+          break
+        }
+        // Non-printable non-ANSI character found first; only need to know if
+        // any ANSI introducer appears later.
+        for (let tail = index + 1; tail < len; tail++) {
+          if (isAnsiIntroducerCode(text.charCodeAt(tail))) {
+            assertSafeAnsiInput(text)
+            containsAnsi = true
+            break
+          }
+        }
+        break
+      }
+    }
+  } else {
+    let firstNonPrintable = -1
+    for (let index = 0; index < len; index++) {
+      const code = text.charCodeAt(index)
+      if (code >= 0x20 && code <= 0x7e) continue
+      if (firstNonPrintable === -1) {
+        if (isAnsiIntroducerCode(code)) {
+          const fastAnsiWidth = measureSafeAnsiPrintableAscii(
+            text,
+            index,
+            resolved.countAnsiEscapeCodes
+          )
+          if (fastAnsiWidth >= 0) return fastAnsiWidth
+          assertSafeAnsiInput(text)
+          containsAnsi = true
+          break
+        }
+        firstNonPrintable = index
+      } else if (isAnsiIntroducerCode(code)) {
+        assertSafeAnsiInput(text)
+        containsAnsi = true
+        break
+      }
+    }
+    if (firstNonPrintable === -1 && !containsAnsi) return len
+  }
 
   let processedText = text
   let ansiWidth = 0
-  if ((scan & SCAN_HAS_ANSI) !== 0 && resolved.countAnsiEscapeCodes) {
-    const parsed = parse(text)
-    processedText = parsed.text
-    for (const sequence of parsed.sequences) ansiWidth += sequence.raw.length
-  } else if ((scan & SCAN_HAS_ANSI) !== 0) {
-    processedText = strip(text)
+  if (containsAnsi) {
+    try {
+      if (resolved.countAnsiEscapeCodes) {
+        const parsed = parse(text)
+        processedText = parsed.text
+        for (const sequence of parsed.sequences) ansiWidth += sequence.raw.length
+      } else {
+        processedText = strip(text)
+      }
+    } finally {
+      releaseRegexSubject()
+    }
   }
 
   if (resolved.normalize) processedText = processedText.normalize('NFC')
-  if (
-    (scan & SCAN_HAS_ANSI) !== 0 &&
-    isPrintableAsciiOnly(processedText)
-  ) {
+  if (containsAnsi && isPrintableAsciiOnly(processedText)) {
     return ansiWidth + processedText.length
   }
 
-  let width = ansiWidth
-  for (const range of new GraphemeIterator(processedText).ranges()) {
-    width += measureGrapheme(processedText, range.index, range.end, resolved)
-  }
-  return width
+  return ansiWidth + measureUnicodeWidth(processedText, resolved)
 }
 
 /** Internal single-grapheme width primitive shared by helper tokenization. */
